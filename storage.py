@@ -2,6 +2,8 @@
 import json
 import os
 
+import quiz   # шкала и точность процента — единый источник правил
+
 # Файлы данных лежат рядом с программой, а не в текущем каталоге запуска
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 QUESTIONS_FILE = os.path.join(BASE_DIR, "questions.json")
@@ -9,7 +11,9 @@ RESULTS_FILE = os.path.join(BASE_DIR, "results.json")
 
 OPTIONS_COUNT = 4        # число вариантов ответа в вопросе
 PERCENT_MAX = 100.0      # максимальное значение процента
+PERCENT_TOL = 0.05       # допуск сверки: половина младшего разряда
 RESULT_KEYS = ("номер", "фио", "дата", "верных", "всего", "процент", "оценка")
+GRADES = ("отлично", "хорошо", "удовлетворительно", "неудовлетворительно")
 
 
 def load_json(path, default):
@@ -76,22 +80,36 @@ def load_questions():
 
 
 def valid_result(r):
-    """Проверка записи ведомости: поля, типы и допустимость значений."""
-    return (isinstance(r, dict)
+    """Проверка записи: поля, типы, диапазоны и согласованность данных."""
+    if not (isinstance(r, dict)
             and all(k in r for k in RESULT_KEYS)
             and isinstance(r["номер"], int)
             and not isinstance(r["номер"], bool)
             and isinstance(r["фио"], str)
+            and quiz.NAME_MIN_LEN <= len(r["фио"].strip())
+            and len(r["фио"].strip()) <= quiz.NAME_MAX_LEN
             and isinstance(r["дата"], str)
+            and bool(r["дата"].strip())
             and isinstance(r["верных"], int)
-            and isinstance(r["всего"], int)
             and not isinstance(r["верных"], bool)
+            and isinstance(r["всего"], int)
             and not isinstance(r["всего"], bool)
             and isinstance(r["процент"], (int, float))
             and not isinstance(r["процент"], bool)
             and isinstance(r["оценка"], str)
+            and r["номер"] >= 1
+            and r["всего"] >= 1
             and 0 <= r["верных"] <= r["всего"]
-            and 0 <= r["процент"] <= PERCENT_MAX)
+            and 0 <= r["процент"] <= PERCENT_MAX
+            and r["оценка"] in GRADES):
+        return False
+    # Процент и оценка сверяются с ПЕРЕСЧИТАННЫМИ значениями:
+    # ручная правка файла не завысит ни процент, ни оценку на границе
+    expected = round(r["верных"] / r["всего"] * quiz.PERCENT_BASE,
+                     quiz.PERCENT_PRECISION)
+    if abs(r["процент"] - expected) > PERCENT_TOL:
+        return False
+    return r["оценка"] == quiz.grade_for(expected)
 
 
 def load_results():
@@ -102,11 +120,22 @@ def load_results():
     if not isinstance(raw, list):
         print("Предупреждение: файл ведомости повреждён, ведомость пуста.")
         return []
-    good = [r for r in raw if valid_result(r)]
-    skipped = len(raw) - len(good)
+    good, seen, dup = [], set(), 0
+    for r in raw:
+        if not valid_result(r):
+            continue
+        if r["номер"] in seen:         # номер уникален в ведомости
+            dup += 1
+            continue
+        seen.add(r["номер"])
+        good.append(r)
+    skipped = len(raw) - len(good) - dup
     if skipped:
         print("Предупреждение: пропущено повреждённых записей: %d."
               % skipped)
+    if dup:
+        print("Предупреждение: пропущено записей с повторным номером: %d."
+              % dup)
     return good
 
 

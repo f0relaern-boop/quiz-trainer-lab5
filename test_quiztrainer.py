@@ -1,7 +1,5 @@
 # test_quiztrainer.py — тестирование QuizTrainer 1.0
-# 30 кейсов соответствуют таблице 4.1 пояснительной записки
-# Запуск: python test_quiztrainer.py
-# Результат: test_report.txt и test_report.csv
+# 34 кейса: 30 из таблицы 4.1 ПЗ + 4 на усиленную валидацию ведомости
 import contextlib
 import csv
 import io
@@ -20,7 +18,6 @@ CASES = []
 
 # ---------- служебные средства ----------
 def case(name, data, expected):
-    """Регистрирует тест-кейс с описанием для таблицы отчёта."""
     def deco(fn):
         CASES.append((name, data, expected, fn))
         return fn
@@ -39,7 +36,6 @@ def contains(text, part):
 
 @contextlib.contextmanager
 def sandbox():
-    """Изоляция файлов данных: рабочие questions.json и results.json целы."""
     old_q, old_r = storage.QUESTIONS_FILE, storage.RESULTS_FILE
     with tempfile.TemporaryDirectory() as d:
         storage.QUESTIONS_FILE = os.path.join(d, "questions.json")
@@ -51,7 +47,6 @@ def sandbox():
 
 
 def run_cap(fn, *a):
-    """Вызов с перехватом вывода."""
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         r = fn(*a)
@@ -59,7 +54,6 @@ def run_cap(fn, *a):
 
 
 def run_io(inputs, fn, *a):
-    """Вызов с подменой ввода пользователя и перехватом вывода."""
     buf = io.StringIO()
     with mock.patch("builtins.input", side_effect=list(inputs)):
         with contextlib.redirect_stdout(buf):
@@ -73,7 +67,6 @@ def write_json(path, data, enc="utf-8"):
 
 
 def make_bank(n=20):
-    """Синтетический банк корректных вопросов."""
     return [{"вопрос": "Вопрос %d?" % i,
              "варианты": ["в%d-1" % i, "в%d-2" % i, "в%d-3" % i, "в%d-4" % i],
              "правильный": (i % 4) + 1} for i in range(1, n + 1)]
@@ -87,7 +80,6 @@ def make_rec(num=1, correct=18, total=20, name="Иванов И.И."):
 
 
 def answers(bank, wrong_from=None):
-    """Верные ответы, а с индекса wrong_from — заведомо неверные."""
     out = []
     for i, q in enumerate(bank):
         right = q["правильный"]
@@ -102,7 +94,7 @@ ERR_NAME = "от 3 до 40 символов"
 ERR_INT = "Ошибка: номер должен быть целым числом"
 
 
-# ================= КЕЙСЫ 1–30 =================
+# ================= КЕЙСЫ 1–30 (из таблицы 4.1) =================
 @case("Нормальный: быстрый тест",
       "пункт 2; ФИО «Аноним Аноним АНоним»; 2 верных из 5",
       "40.0 %, «неудовлетворительно», запись №1 с ФИО и датой")
@@ -407,7 +399,7 @@ def c29():
                 with contextlib.redirect_stdout(io.StringIO()):
                     app.main()
         except KeyboardInterrupt:
-            pass                      # перехватывается точкой входа
+            pass
         else:
             raise AssertionError("KeyboardInterrupt не проброшен")
         with open(os.path.join(BASE_DIR, "main.py"), encoding="utf-8") as f:
@@ -436,11 +428,64 @@ def c30():
             raise AssertionError("нет константы " + const)
 
 
+# ================= КЕЙСЫ 31–34 (новая усиленная валидация) =================
+@case("Несогласованный процент",
+      "верных 1 из 20, в файле 100.0 %",
+      "запись отброшена с предупреждением")
+def c31():
+    with sandbox():
+        bad = make_rec(1, 1, 20)
+        bad["процент"], bad["оценка"] = 100.0, "отлично"
+        write_json(storage.RESULTS_FILE, [bad])
+        r, out = run_cap(storage.load_results)
+        eq(r, [])
+        contains(out, "пропущено повреждённых записей: 1")
+
+
+@case("Несогласованная оценка",
+      "18 из 20, 90.0 %, оценка «хорошо»",
+      "запись отброшена с предупреждением")
+def c32():
+    with sandbox():
+        bad = make_rec(1, 18, 20)
+        bad["оценка"] = "хорошо"
+        write_json(storage.RESULTS_FILE, [bad])
+        r, out = run_cap(storage.load_results)
+        eq(r, [])
+        contains(out, "пропущено повреждённых записей: 1")
+
+
+@case("Подмена на границе шкалы",
+      "899 из 1000 (89.9 %), в файле 90.0 % и «отлично»",
+      "запись отброшена: оценка не завышается через допуск")
+def c33():
+    with sandbox():
+        bad = make_rec(1, 899, 1000)
+        bad["процент"], bad["оценка"] = 90.0, "отлично"
+        write_json(storage.RESULTS_FILE, [bad])
+        r, out = run_cap(storage.load_results)
+        eq(r, [])
+        contains(out, "пропущено повреждённых записей: 1")
+
+
+@case("Повторные номера в ведомости",
+      "две записи с номером 1",
+      "остаётся первая, вторая отброшена с предупреждением")
+def c34():
+    with sandbox():
+        write_json(storage.RESULTS_FILE,
+                   [make_rec(1, 18, 20), make_rec(1, 10, 20)])
+        r, out = run_cap(storage.load_results)
+        eq([x["номер"] for x in r], [1])
+        eq(r[0]["верных"], 18)
+        contains(out, "повторным номером: 1")
+
+
 # ---------- прогон и отчёт ----------
 def main_run():
     rows = []
     passed = 0
-    print("Тестирование QuizTrainer 1.0 — 30 кейсов (таблица 4.1 ПЗ)\n")
+    print("Тестирование QuizTrainer 1.0 — 34 кейса\n")
     for i, (name, data, expected, fn) in enumerate(CASES, 1):
         try:
             fn()
